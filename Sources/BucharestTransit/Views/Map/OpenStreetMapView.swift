@@ -757,7 +757,7 @@ public struct OpenStreetMapView: UIViewRepresentable {
         var vehicleMarkerLayer = L.layerGroup().addTo(map);
         var stopMarkerLayer = L.layerGroup();
         var stopClusters = [];
-        var stopCanvasRenderer = L.canvas({ padding: 0.5 });
+        var stopCanvasRenderer = L.canvas({ padding: 0.5, tolerance: 14 });
         var routeStationLayer = L.layerGroup().addTo(map);
         var turRouteLayer = null;
         var returRouteLayer = null;
