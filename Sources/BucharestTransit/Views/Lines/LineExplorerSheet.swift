@@ -232,6 +232,9 @@ public struct LineExplorerSheet: View {
                                             .foregroundColor(.secondary)
                                     }
                                 }
+                                .padding(.vertical, 10)
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
 
