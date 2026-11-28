@@ -372,10 +372,16 @@ def call_stb_api(endpoint, method='GET', payload=None, token=None):
     with urllib.request.urlopen(req, context=ctx, timeout=8) as resp:
         return json.loads(resp.read().decode('utf-8'))
 
+# Demo (mock) session token issued by this server. Stored state below is served ONLY
+# for this exact token; live STB sessions are never kept server-side.
+DEMO_TOKEN = 'mock_jwt_token_bilet_tb_stb_authenticated_user'
+
+def is_demo_token(token):
+    return token == DEMO_TOKEN
+
 bilet_tb_lock = threading.Lock()
 bilet_tb_state = {
     'authenticated': False,
-    'token': None,
     'account': None,
     'active_tickets': [],
     'available_packages': [],
@@ -496,8 +502,20 @@ def get_bilet_tb_active_tickets(has_token=False):
 def allowed_origins():
     return {f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'}
 
+def allowed_hosts():
+    return {f'127.0.0.1:{PORT}', f'localhost:{PORT}'}
+
 class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
     """Custom HTTP Request Handler serving API and static assets."""
+
+    def parse_request(self):
+        # Reject any request whose Host is not this server (closes DNS rebinding)
+        if not super().parse_request():
+            return False
+        if (self.headers.get('Host') or '').strip().lower() not in allowed_hosts():
+            self.send_error(403, 'Forbidden host')
+            return False
+        return True
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=PUBLIC_DIR, **kwargs)
@@ -591,6 +609,14 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         if auth_hdr.startswith('Bearer '):
             return auth_hdr[7:].strip() or None
         return None
+
+    def send_upstream_error(self, exc):
+        """A live token whose upstream STB call failed never gets stored/mock data."""
+        code = getattr(exc, 'code', None)
+        if code in (401, 403):
+            self.send_json({'error': 'Neautentificat'}, 401)
+        else:
+            self.send_json({'error': 'Serverul STB nu este disponibil'}, 502)
 
     def send_json(self, data, status_code=200):
         body = json.dumps(data, ensure_ascii=False).encode('utf-8')
@@ -760,38 +786,36 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
     # --------------------------------------------------------------------------
     def handle_bilet_tb_status(self):
         token = self.get_request_token()
-        with bilet_tb_lock:
-            is_live = token and not token.startswith('mock_')
-            auth = bool(token)
-            account = bilet_tb_state.get('account') if auth else None
+        if not token:
+            self.send_json({'error': 'Neautentificat'}, 401)
+            return
 
-        if is_live:
+        if not is_demo_token(token):
             try:
                 acc_res = call_stb_api('/account', method='GET', token=token)
-                if acc_res and ('login' in acc_res or 'email' in acc_res):
-                    account = acc_res
                 status_res = call_stb_api('/user-tickets/status', method='GET', token=token)
                 t_list = call_stb_api('/active-user-tickets', method='POST', payload={}, token=token)
-                active_count = len(t_list) if isinstance(t_list, list) else status_res.get('totalActiveTickets', 1)
-                available_count = status_res.get('totalAvailableTickets', 0)
-                self.send_json({
-                    'authenticated': True,
-                    'account': account,
-                    'activeTicketsCount': active_count,
-                    'availableTicketsCount': available_count
-                })
-                return
             except Exception as e:
                 print(f"[Bilet TB] Live status proxy notice: {e}")
+                self.send_upstream_error(e)
+                return
+            active_count = len(t_list) if isinstance(t_list, list) else status_res.get('totalActiveTickets', 1)
+            self.send_json({
+                'authenticated': True,
+                'account': acc_res,
+                'activeTicketsCount': active_count,
+                'availableTicketsCount': status_res.get('totalAvailableTickets', 0)
+            })
+            return
 
         with bilet_tb_lock:
             active_count = len(bilet_tb_state['active_tickets'])
             available_count = sum(p.get('ticketsRemaining', 1) for p in bilet_tb_state['available_packages'])
             res = {
-                'authenticated': auth,
-                'account': account if auth else None,
-                'activeTicketsCount': active_count if auth else 0,
-                'availableTicketsCount': available_count if auth else 0
+                'authenticated': True,
+                'account': bilet_tb_state.get('account'),
+                'activeTicketsCount': active_count,
+                'availableTicketsCount': available_count
             }
         self.send_json(res)
 
@@ -800,21 +824,17 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         if not token:
             self.send_json({'error': 'Neautentificat'}, 401)
             return
-        with bilet_tb_lock:
-            is_live = token and not token.startswith('mock_')
-            acc = dict(bilet_tb_state['account']) if bilet_tb_state.get('account') else None
 
-        if is_live:
+        if not is_demo_token(token):
             try:
-                live_acc = call_stb_api('/account', method='GET', token=token)
-                if live_acc and ('login' in live_acc or 'email' in live_acc):
-                    with bilet_tb_lock:
-                        bilet_tb_state['account'] = live_acc
-                    self.send_json(live_acc)
-                    return
+                self.send_json(call_stb_api('/account', method='GET', token=token))
             except Exception as e:
                 print(f"[Bilet TB] Live account notice: {e}")
+                self.send_upstream_error(e)
+            return
 
+        with bilet_tb_lock:
+            acc = dict(bilet_tb_state['account']) if bilet_tb_state.get('account') else None
         if not acc:
             acc = {
                 'id': 101,
@@ -831,23 +851,21 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         if not token:
             self.send_json({'error': 'Neautentificat'}, 401)
             return
-        is_live = not token.startswith('mock_')
 
-        if is_live:
+        if not is_demo_token(token):
             try:
                 live_tickets = call_stb_api('/active-user-tickets', method='POST', payload={}, token=token)
-                if isinstance(live_tickets, list):
-                    with bilet_tb_lock:
-                        bilet_tb_state['active_tickets'] = live_tickets
-                    self.send_json({
-                        'count': len(live_tickets),
-                        'tickets': live_tickets
-                    })
-                    return
             except Exception as e:
                 print(f"[Bilet TB] Live active-tickets proxy notice: {e}")
+                self.send_upstream_error(e)
+                return
+            if not isinstance(live_tickets, list):
+                self.send_json({'error': 'Serverul STB nu este disponibil'}, 502)
+                return
+            self.send_json({'count': len(live_tickets), 'tickets': live_tickets})
+            return
 
-        tickets = get_bilet_tb_active_tickets(has_token=bool(token))
+        tickets = get_bilet_tb_active_tickets(has_token=True)
         self.send_json({
             'count': len(tickets),
             'tickets': tickets
@@ -858,18 +876,19 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         if not token:
             self.send_json({'error': 'Neautentificat'}, 401)
             return
-        is_live = not token.startswith('mock_')
 
-        if is_live:
+        if not is_demo_token(token):
             try:
                 live_pkgs = call_stb_api('/ticket-packages/available/grouped', method='GET', token=token)
-                if isinstance(live_pkgs, list):
-                    with bilet_tb_lock:
-                        bilet_tb_state['available_packages'] = live_pkgs
-                    self.send_json({'packages': live_pkgs})
-                    return
             except Exception as e:
                 print(f"[Bilet TB] Live available packages proxy notice: {e}")
+                self.send_upstream_error(e)
+                return
+            if not isinstance(live_pkgs, list):
+                self.send_json({'error': 'Serverul STB nu este disponibil'}, 502)
+                return
+            self.send_json({'packages': live_pkgs})
+            return
 
         with bilet_tb_lock:
             packages = list(bilet_tb_state['available_packages'])
@@ -930,21 +949,7 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
                     except Exception as et:
                         print(f"[Bilet TB] Failed fetching real active tickets: {et}")
 
-                    # Fetch real packages
-                    real_pkgs = []
-                    try:
-                        p_res = call_stb_api('/ticket-packages/available/grouped', method='GET', token=token)
-                        if isinstance(p_res, list):
-                            real_pkgs = p_res
-                    except Exception as ep:
-                        print(f"[Bilet TB] Failed fetching real packages: {ep}")
-
-                    with bilet_tb_lock:
-                        bilet_tb_state['authenticated'] = True
-                        bilet_tb_state['account'] = real_account
-                        bilet_tb_state['active_tickets'] = real_tickets
-                        bilet_tb_state['available_packages'] = real_pkgs
-
+                    # Real account/tickets go to the client only; nothing from a live login is kept server-side.
                     self.send_json({
                         'success': True,
                         'message': 'Autentificare reușită prin serverul oficial STB SA',
@@ -965,7 +970,6 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         demo_ticket = get_demo_elev_ticket()
         with bilet_tb_lock:
             bilet_tb_state['authenticated'] = True
-            bilet_tb_state['token'] = 'mock_jwt_token_bilet_tb_stb_authenticated_user'
             bilet_tb_state['account'] = {
                 'id': 101,
                 'login': 'calator.elev',
@@ -984,7 +988,7 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json({
             'success': True,
             'message': 'Autentificare reușită (Sesiune Elev Demo)',
-            'token': bilet_tb_state['token'],
+            'token': DEMO_TOKEN,
             'account': bilet_tb_state['account'],
             'activeTickets': bilet_tb_state['active_tickets']
         })
@@ -995,20 +999,20 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
             self.send_json({'error': 'Neautentificat'}, 401)
             return
         pkg_id = payload.get('ticketPackageId', 201)
-        is_live = 'mock' not in token
 
-        if is_live:
+        if not is_demo_token(token):
             try:
                 res = call_stb_api('/user-tickets/activation', method='POST', payload={
                     'ticketPackageId': pkg_id,
                     'numberOfTickets': 1
                 }, token=token)
                 self.send_json({'success': True, 'result': res})
-                return
             except Exception as e:
                 print(f"[Bilet TB] Live activation error: {e}")
+                self.send_upstream_error(e)
+            return
 
-        # Local fallback
+        # Demo-token local activation
         with bilet_tb_lock:
             pkg = next((p for p in bilet_tb_state['available_packages'] if p.get('id') == pkg_id), None)
             valid_minutes = 90
@@ -1047,8 +1051,12 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         })
 
     def handle_bilet_tb_purchase(self, payload):
-        if not self.get_request_token():
+        token = self.get_request_token()
+        if not token:
             self.send_json({'error': 'Neautentificat'}, 401)
+            return
+        if not is_demo_token(token):
+            self.send_json({'error': 'Achizițiile se fac doar în aplicația oficială STB'}, 400)
             return
         catalog_id = payload.get('catalogId', 1)
         with bilet_tb_lock:
@@ -1080,8 +1088,9 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
     def handle_bilet_tb_logout(self):
         with bilet_tb_lock:
             bilet_tb_state['authenticated'] = False
-            bilet_tb_state['token'] = None
+            bilet_tb_state['account'] = None
             bilet_tb_state['active_tickets'] = []
+            bilet_tb_state['available_packages'] = []
         self.send_json({'success': True, 'message': 'Deconectare reușită'})
 
 class ReusableThreadingHTTPServer(http.server.ThreadingHTTPServer):
