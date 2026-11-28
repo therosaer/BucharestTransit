@@ -112,7 +112,7 @@ public struct LayersSettingsView: View {
                 .listRowBackground(Color.appCard)
 
                 Section("Despre Aplicație") {
-                    LabeledContent("Versiune", value: "V1.3.1")
+                    LabeledContent("Versiune", value: "V" + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"))
                     LabeledContent("Sursă Date Live", value: "TPBI • mo-bi.ro Open Data")
                     LabeledContent("Integrare Bilete", value: "STB SA Bilet TB Oficial")
                     LabeledContent("Arhitectură", value: "SwiftUI + MapKit (xtool)")
