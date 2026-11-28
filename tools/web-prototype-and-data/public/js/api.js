@@ -899,10 +899,11 @@ class TransitAPI {
       }
     }
 
+    if (!token) return { success: false, error: 'Neautentificat' };
     try {
       const res = await fetch(`${this.baseUrl}/api/bilet-tb/activate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.getStoredToken()}` },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({ ticketPackageId })
       });
       return await res.json();
@@ -915,10 +916,12 @@ class TransitAPI {
    * Purchase ticket
    */
   async purchaseBiletTb(catalogId) {
+    const token = this.getStoredToken();
+    if (!token) return { success: false, error: 'Neautentificat' };
     try {
       const res = await fetch(`${this.baseUrl}/api/bilet-tb/purchase`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.getStoredToken()}` },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
         body: JSON.stringify({ catalogId })
       });
       return await res.json();
