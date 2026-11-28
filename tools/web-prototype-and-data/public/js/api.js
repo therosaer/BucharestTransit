@@ -902,7 +902,7 @@ class TransitAPI {
     try {
       const res = await fetch(`${this.baseUrl}/api/bilet-tb/activate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.getStoredToken()}` },
         body: JSON.stringify({ ticketPackageId })
       });
       return await res.json();
@@ -918,7 +918,7 @@ class TransitAPI {
     try {
       const res = await fetch(`${this.baseUrl}/api/bilet-tb/purchase`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.getStoredToken()}` },
         body: JSON.stringify({ catalogId })
       });
       return await res.json();
@@ -935,7 +935,11 @@ class TransitAPI {
     localStorage.removeItem('stb_account');
     localStorage.removeItem('stb_active_tickets');
     try {
-      await fetch(`${this.baseUrl}/api/bilet-tb/logout`, { method: 'POST' });
+      await fetch(`${this.baseUrl}/api/bilet-tb/logout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
     } catch (_) {}
     return { success: true };
   }

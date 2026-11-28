@@ -355,8 +355,6 @@ def call_stb_api(endpoint, method='GET', payload=None, token=None):
     """Call official STB backoffice API with proper SSL context and auth header."""
     url = f"{STB_BACKOFFICE_URL}{endpoint}"
     ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
 
     headers = {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
@@ -495,6 +493,9 @@ def get_bilet_tb_active_tickets(has_token=False):
             tickets.append(item)
         return tickets
 
+def allowed_origins():
+    return {f'http://127.0.0.1:{PORT}', f'http://localhost:{PORT}'}
+
 class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
     """Custom HTTP Request Handler serving API and static assets."""
 
@@ -502,10 +503,13 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         super().__init__(*args, directory=PUBLIC_DIR, **kwargs)
 
     def end_headers(self):
-        # Enable CORS for modern web clients
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
+        # CORS only for the prototype's own origin (never '*')
+        origin = self.headers.get('Origin')
+        if origin and origin in allowed_origins():
+            self.send_header('Access-Control-Allow-Origin', origin)
+            self.send_header('Vary', 'Origin')
+            self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
+            self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
         # Prevent aggressive browser caching of HTML, JS, and CSS files
         self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0')
         self.send_header('Pragma', 'no-cache')
@@ -554,16 +558,14 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
             # Default static files
             super().do_GET()
 
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
-        self.end_headers()
-
     def do_POST(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
+
+        ctype = (self.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+        if ctype != 'application/json':
+            self.send_json({'error': 'Content-Type must be application/json'}, 415)
+            return
 
         content_length = int(self.headers.get('Content-Length', 0))
         body = self.rfile.read(content_length) if content_length > 0 else b'{}'
@@ -583,14 +585,18 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         else:
             self.send_json({'error': 'Not found'}, 404)
 
+    def get_request_token(self):
+        """Bearer token from this request's own Authorization header (no server-held fallback)."""
+        auth_hdr = self.headers.get('Authorization', '')
+        if auth_hdr.startswith('Bearer '):
+            return auth_hdr[7:].strip() or None
+        return None
+
     def send_json(self, data, status_code=200):
         body = json.dumps(data, ensure_ascii=False).encode('utf-8')
         self.send_response(status_code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
-        self.send_header('Access-Control-Allow-Origin', '*')
-        self.send_header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
-        self.send_header('Access-Control-Allow-Headers', 'Content-Type, Authorization')
         self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
         self.end_headers()
         self.wfile.write(body)
@@ -753,13 +759,11 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
     # Bilet TB Handlers (Proxying official STB SA Backoffice API)
     # --------------------------------------------------------------------------
     def handle_bilet_tb_status(self):
-        auth_hdr = self.headers.get('Authorization', '')
-        req_token = auth_hdr[7:].strip() if auth_hdr.startswith('Bearer ') else None
+        token = self.get_request_token()
         with bilet_tb_lock:
-            token = req_token or bilet_tb_state.get('token')
             is_live = token and not token.startswith('mock_')
-            auth = bilet_tb_state.get('authenticated', False) or bool(token)
-            account = bilet_tb_state.get('account')
+            auth = bool(token)
+            account = bilet_tb_state.get('account') if auth else None
 
         if is_live:
             try:
@@ -792,14 +796,12 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json(res)
 
     def handle_bilet_tb_account(self):
-        auth_hdr = self.headers.get('Authorization', '')
-        req_token = auth_hdr[7:].strip() if auth_hdr.startswith('Bearer ') else None
+        token = self.get_request_token()
+        if not token:
+            self.send_json({'error': 'Neautentificat'}, 401)
+            return
         with bilet_tb_lock:
-            token = req_token or bilet_tb_state.get('token')
             is_live = token and not token.startswith('mock_')
-            if not token and not bilet_tb_state.get('authenticated'):
-                self.send_json({'error': 'Neautentificat'}, 401)
-                return
             acc = dict(bilet_tb_state['account']) if bilet_tb_state.get('account') else None
 
         if is_live:
@@ -825,14 +827,11 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_json(acc)
 
     def handle_bilet_tb_active_tickets(self):
-        auth_hdr = self.headers.get('Authorization', '')
-        req_token = auth_hdr[7:].strip() if auth_hdr.startswith('Bearer ') else None
-        with bilet_tb_lock:
-            token = req_token or bilet_tb_state.get('token')
-            is_live = token and not token.startswith('mock_')
-            if not token and not bilet_tb_state.get('authenticated'):
-                self.send_json({'error': 'Neautentificat'}, 401)
-                return
+        token = self.get_request_token()
+        if not token:
+            self.send_json({'error': 'Neautentificat'}, 401)
+            return
+        is_live = not token.startswith('mock_')
 
         if is_live:
             try:
@@ -855,11 +854,11 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         })
 
     def handle_bilet_tb_available_packages(self):
-        auth_hdr = self.headers.get('Authorization', '')
-        req_token = auth_hdr[7:].strip() if auth_hdr.startswith('Bearer ') else None
-        with bilet_tb_lock:
-            token = req_token or bilet_tb_state.get('token')
-            is_live = token and not token.startswith('mock_')
+        token = self.get_request_token()
+        if not token:
+            self.send_json({'error': 'Neautentificat'}, 401)
+            return
+        is_live = not token.startswith('mock_')
 
         if is_live:
             try:
@@ -942,7 +941,6 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
 
                     with bilet_tb_lock:
                         bilet_tb_state['authenticated'] = True
-                        bilet_tb_state['token'] = token
                         bilet_tb_state['account'] = real_account
                         bilet_tb_state['active_tickets'] = real_tickets
                         bilet_tb_state['available_packages'] = real_pkgs
@@ -992,10 +990,12 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         })
 
     def handle_bilet_tb_activate(self, payload):
+        token = self.get_request_token()
+        if not token:
+            self.send_json({'error': 'Neautentificat'}, 401)
+            return
         pkg_id = payload.get('ticketPackageId', 201)
-        with bilet_tb_lock:
-            token = bilet_tb_state.get('token')
-            is_live = token and 'mock' not in token
+        is_live = 'mock' not in token
 
         if is_live:
             try:
@@ -1047,6 +1047,9 @@ class TransitRequestHandler(http.server.SimpleHTTPRequestHandler):
         })
 
     def handle_bilet_tb_purchase(self, payload):
+        if not self.get_request_token():
+            self.send_json({'error': 'Neautentificat'}, 401)
+            return
         catalog_id = payload.get('catalogId', 1)
         with bilet_tb_lock:
             cat_item = next((c for c in bilet_tb_state['catalog'] if c.get('id') == catalog_id), None)
@@ -1100,7 +1103,7 @@ def main():
     for offset in range(25):
         test_port = target_port + offset
         try:
-            server_address = ('0.0.0.0', test_port)
+            server_address = ('127.0.0.1', test_port)
             httpd = ReusableThreadingHTTPServer(server_address, TransitRequestHandler)
             actual_port = test_port
             PORT = actual_port
