@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.2
+
+Version label fix.
+
+### Settings
+- The version shown under "Despre Aplicație" is read from the app instead of being hardcoded, so it now shows the real version (it showed V1.3.1).
+- Live Activity widget version updated to match the app.
+
 ## 1.4.1
 
 Security hardening for the web prototype and bigger station tap areas.
