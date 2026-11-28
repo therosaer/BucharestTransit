@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.1
+
+Security hardening for the web prototype and bigger station tap areas.
+
+### Stations
+- Bigger tap areas: station rows in the line sheet are full-width 44pt buttons, and stop dots on the map respond to taps near them.
+
+### Security hardening (web prototype)
+- Verifies the STB server's TLS certificate and hostname. It no longer disables verification.
+- Binds to `127.0.0.1` only and rejects requests whose `Host` is not the prototype's own, which closes DNS rebinding.
+- CORS allows only the prototype's own localhost origin instead of `*`.
+- Account, tickets, packages, activate and purchase require the request's own `Authorization` header and return 401 without it. There is no server-held token fallback.
+- Nothing from a live login is stored server-side. Stored state is served only for the demo token, and a failed upstream call returns 401 or 502 instead of stored data.
+- POST requests must use `application/json` (415 otherwise).
+
 ## 1.4
 
 Native feel pass on the existing Leaflet map. The Apple Maps version lives on the `v1.4-apple-maps` branch.
